@@ -30,6 +30,7 @@ Left: scene tree + room visibility.  Centre: viewport (RMB orbit, Shift+RMB pan,
 G/R/S/Q tools with axis handles, F frame, 1/2/3 textured / collision map / wire, Del, Ctrl+D, Ctrl+Z/Y).
 Right: properties (suffix flags as checkboxes), materials (type, friction, texture), town config (.tcfg).
 Tools > Validate checks for missing spawn/pickup/drop/fuel/AI points, duplicates, unknown packages and missing textures.
+It also names every pickup/drop/fuel/AI point the game cannot reach from the others: one such point is enough for the game to return to the menu instead of starting the level.
 Saving rebuilds the BSP (menu option) and writes the `.ccf`, `.ccm` and `.tcfg`.
 
 ## Status / limits

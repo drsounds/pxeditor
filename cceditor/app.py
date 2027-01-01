@@ -11,6 +11,7 @@ import wx.propgrid as pg
 from ccformats import ccf, model, objio, tcfg as tcfgmod
 from ccformats.constants import MATERIAL_TYPES, MATERIAL_TYPE_IDS, PACKAGES, LIGHT_TYPES, NULL_TYPES, MATERIAL_MODE
 from ccformats.model import IRObject, IRPoint, IRLight, IRMaterial
+from . import paths
 from .doc import Document, euler_to_matrix, matrix_to_euler
 from .glview import Viewport, TOOL_SELECT, TOOL_MOVE, TOOL_ROTATE, TOOL_SCALE, from_gl
 
@@ -328,6 +329,8 @@ class Frame(wx.Frame):
             if not p.packages_a: msgs.append(f"{p.kind} '{p.name}' has no package list")
             for pk in p.packages_a + p.packages_b:
                 if pk.lower() not in [x.lower() for x in PACKAGES]: msgs.append(f"{p.kind} '{p.name}': unknown package '{pk}'")
+        with wx.BusyCursor():
+            msgs += paths.describe(paths.unreachable_points(model.ir_to_scene(ir, build_bsp=False)))
         have = {n.lower() for n in self.view.tex.names()}
         for m in ir.materials.values():
             if m.texture and have and m.texture.lower() not in have: msgs.append(f"Material '{m.name}': texture '{m.texture}.gti' not found")
