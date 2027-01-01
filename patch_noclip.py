@@ -44,7 +44,8 @@ Keys for every other vehicle (always active, no cheat word):
                    speed up in reverse for as long as the key is held
   End              press to turn them upside down (press again to turn them
                    back): each one is rotated half a turn about a horizontal
-                   axis, in place
+                   axis and dropped from 1.5 m, so that the roof does not
+                   start inside the road
 
 Only valid for the 282,624 byte Pickup.exe dated 2000-04-06; every patched
 site is byte-verified before anything is written.
@@ -70,15 +71,14 @@ NPC_FLY_KEY = 0x442A88   # byte: fly key for the other vehicles currently held
 ALWAYS = 0x442A89        # byte: constant 1, gate for keys without a mode
 WATER_SOLID = 0x442A8A   # byte: water behaves like a normal surface
 NPC_REV_KEY = 0x442A8B   # byte: reverse key for the other vehicles currently held
-NPC_FLIP = 0x442A8C      # byte: countdown 2 -> 1 -> 0 after the flip key; the
-#                          other vehicles flip while it is 1 (see "lift")
-#                          0x442A8D: flip key currently held (no auto-repeat)
 RESPAWN_ON = 0x442A8E    # byte: vehicles respawn automatically
 # Key triggers: byte set on press and cleared by the per-frame player loop,
 # followed by the "key currently held" byte.
 RESPAWN_ME = 0x442E40    # respawn the local player's vehicle
 RESPAWN_NPC = 0x442E42   # respawn every other vehicle
 RESPAWN_KEY = 0x442E44   # toggle RESPAWN_ON
+NPC_FLIP = 0x442E46      # turn every other vehicle upside down
+FLIP_LIFT = 0x442E48     # float: metres a flipped vehicle is raised
 REV_GAIN = 0x442B1C      # float: drive force while reversed, in engine forces
 BOOST = 0x442B00         # float: engine force / top speed multiplier
 BOOST_UP = 0x442B04      # float: step applied by the plus key
@@ -90,7 +90,7 @@ NPC_BOOST = 0x442B18     # float: multiplier for every other vehicle
 FLOATS = {
     BOOST: 1.0, BOOST_UP: 1.25, BOOST_DOWN: 0.8,
     BOOST_MAX: 9.5, BOOST_MIN: 0.25, HUNDRED: 100.0, NPC_BOOST: 1.0,
-    REV_GAIN: -10.0,
+    REV_GAIN: -10.0, FLIP_LIFT: 1.5,
 }
 # Initial values of the flag bytes at NOCLIP_ON.. (fly and boost start on).
 FLAGS = {NOCLIP_ON: 0, FLY_ON: 1, FLY_KEY: 0, BOOST_ON: 1,
@@ -158,6 +158,9 @@ VEH_GRAV_SCALE = 0xE0    # vehicle: gravity force = type.gravity * this
 TYPE_TOP_SPEED = 0x6C    # type: speed above which the engine stops pushing
 TYPE_ENGINE_FORCE = 0xDC # type: forward engine force per unit of throttle
 VEH_DRIVE_FORCE = 0x144  # vehicle: engine force applied at the driven wheels
+VEH_WAKE = 0x15C         # vehicle: byte, touched by another vehicle; makes the next
+#                          tick simulate it even if it is parked
+VEH_POS_Y = 0x1194       # vehicle rigid body (+0x1150) position (+0x40), Y
 VEH_QUAT = 0x119C        # vehicle rigid body (+0x1150) orientation quaternion
 #                          (+0x4c, 4 floats), renormalised by CcRigidBody::PostODE
 VEH_MOMENTUM_Y = 0x11B0  # vehicle rigid body (+0x1150) linear momentum (+0x5c), Y
@@ -324,6 +327,23 @@ def assemble_cave(labels, short=frozenset()):
     c.raw(0xA0); c.d32(RESPAWN_ME)                  # mov al, [RESPAWN_ME]
     c.raw(0x3B, 0xBE); c.d32(LOCAL_PLAYER)          # cmp edi, [esi+0x12d0]
     c.jcc(0x84, "respawn_test")
+    # Flip: done here because the physics tick skips parked vehicles.
+    c.cmp_byte_zero(NPC_FLIP)
+    c.jcc(0x84, "flip_done")
+    c.raw(0x8B, 0x4F, PLAYER_VEHICLE)               # mov ecx, [edi+0x44]
+    c.raw(0x85, 0xC9)                               # test ecx, ecx
+    c.jcc(0x84, "flip_done")                        # has no vehicle yet
+    # Half a turn about a horizontal axis: (w, x, y, z) -> (-x, w, -z, y)
+    for q in (VEH_QUAT, VEH_QUAT + 8):
+        c.raw(0x8B, 0x81); c.d32(q)                 # mov  eax, [ecx+q]
+        c.raw(0x87, 0x81); c.d32(q + 4)             # xchg eax, [ecx+q+4]
+        c.raw(0x35); c.d32(0x80000000)              # xor  eax, sign bit
+        c.raw(0x89, 0x81); c.d32(q)                 # mov  [ecx+q], eax
+    c.raw(0xD9, 0x81); c.d32(VEH_POS_Y)             # fld  dword [ecx+0x1194]
+    c.raw(0xD8, 0x05); c.d32(FLIP_LIFT)             # fadd dword [FLIP_LIFT]
+    c.raw(0xD9, 0x99); c.d32(VEH_POS_Y)             # fstp dword [ecx+0x1194]
+    c.raw(0xC6, 0x81); c.d32(VEH_WAKE); c.raw(1)    # mov  byte [ecx+0x15c], 1
+    c.label("flip_done")
     c.raw(0xA0); c.d32(RESPAWN_NPC)                 # mov al, [RESPAWN_NPC]
     c.label("respawn_test")
     c.raw(0x84, 0xC0)                               # test al, al
@@ -352,6 +372,7 @@ def assemble_cave(labels, short=frozenset()):
     c.label("respawn_end")
     c.raw(0x88, 0x1D); c.d32(RESPAWN_ME)            # mov [RESPAWN_ME], bl
     c.raw(0x88, 0x1D); c.d32(RESPAWN_NPC)           # mov [RESPAWN_NPC], bl
+    c.raw(0x88, 0x1D); c.d32(NPC_FLIP)              # mov [NPC_FLIP], bl
     c.cmp_byte_zero(RESPAWN_KEY)
     c.jcc(0x84, "respawn_out")
     c.raw(0x88, 0x1D); c.d32(RESPAWN_KEY)           # mov [RESPAWN_KEY], bl
@@ -531,27 +552,12 @@ def assemble_cave(labels, short=frozenset()):
     a.raw(0x8B, 0x45, 0x10)                         # mov eax, [ebp+0x10]
     a.raw(0x3B, 0xA8); a.d32(LOCAL_VEHICLE)         # cmp ebp, [eax+0x12d4]
     a.jcc(0x85, "lift_npc")
-    # The local vehicle counts NPC_FLIP down once per tick, so every other
-    # vehicle sees the value 1 in exactly one of its own ticks.
-    a.cmp_byte_zero(NPC_FLIP)
-    a.jcc(0x84, "lift_local")
-    a.raw(0xFE, 0x0D); a.d32(NPC_FLIP)              # dec byte [NPC_FLIP]
-    a.label("lift_local")
     a.cmp_byte_zero(FLY_ON)
     a.jcc(0x84, "lift_out")
     a.cmp_byte_zero(FLY_KEY)
     a.jcc(0x84, "lift_out")
     a.jmp("lift_up")
     a.label("lift_npc")
-    a.raw(0x80, 0x3D); a.d32(NPC_FLIP); a.raw(0x01) # cmp byte [NPC_FLIP], 1
-    a.jcc(0x85, "lift_npc_fly")
-    # Half a turn about a horizontal axis: (q0, q1, q2, q3) -> (-q1, q0, -q3, q2)
-    for q in (VEH_QUAT, VEH_QUAT + 8):
-        a.raw(0x8B, 0x85); a.d32(q)                 # mov  eax, [ebp+q]
-        a.raw(0x87, 0x85); a.d32(q + 4)             # xchg eax, [ebp+q+4]
-        a.raw(0x35); a.d32(0x80000000)              # xor  eax, sign bit
-        a.raw(0x89, 0x85); a.d32(q)                 # mov  [ebp+q], eax
-    a.label("lift_npc_fly")
     a.cmp_byte_zero(NPC_FLY_KEY)
     a.jcc(0x84, "lift_out")
     a.label("lift_up")
