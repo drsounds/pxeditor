@@ -104,6 +104,7 @@ class IRMaterial:
     friction: float = 0.0
     absorb: float = 0.9
     extra: float = 0.0
+    source: dict = field(default_factory=dict, repr=False, compare=False)   # importer notes (OBJ: cc, map_Kd, map_d, d, defined)
 
     def clone(self, name: str, mtype: int) -> "IRMaterial":
         import dataclasses
@@ -147,6 +148,7 @@ class IRObject(IRNode):
     mesh: IRMesh = field(default_factory=IRMesh)
     collision: bool = False
     surface: int = 0
+    nocollision: bool = False       # name carried -nocollision (importers only)
     portal: bool = False
     portal_room: str = ""
     backdrop: bool = False

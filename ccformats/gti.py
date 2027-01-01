@@ -223,10 +223,10 @@ class GtiFile:
 def _nearest(px, pal):
     import numpy as np
     out = np.empty(len(px), np.int32)
-    p = pal.astype(np.int32); pn = (p * p).sum(1)
+    p = pal.astype(np.float32); pn = (p * p).sum(1)      # all values stay below 2**24: float32 is exact and uses BLAS
     step = 16384
     for i in range(0, len(px), step):
-        c = px[i:i + step].astype(np.int32)
+        c = px[i:i + step].astype(np.float32)
         d = pn[None, :] - 2 * c @ p.T
         out[i:i + step] = d.argmin(1)
     return out
@@ -243,9 +243,9 @@ def _quantize(px, k: int = 256, iters: int = 6):
     cent = sample[rng.choice(len(sample), k, replace=False)].copy()
     for _ in range(iters):
         idx = _nearest(sample.astype(np.int32), cent.astype(np.int32))
-        for j in range(k):
-            m = idx == j
-            if m.any(): cent[j] = sample[m].mean(0)
+        n = np.bincount(idx, minlength=k); m = n > 0
+        for ch in range(3):
+            cent[m, ch] = np.bincount(idx, weights=sample[:, ch], minlength=k)[m] / n[m]
     return np.clip(cent + 0.5, 0, 255).astype(np.uint8)
 
 

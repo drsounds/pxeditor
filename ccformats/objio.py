@@ -158,14 +158,43 @@ def _find_texture(name: str, dirs: List[str]) -> Optional[str]:
 # ----------------------------------------------------------------------------------------------
 # import
 # ----------------------------------------------------------------------------------------------
+_MAP_OPTION_ARGS = {"-blendu": 1, "-blendv": 1, "-bm": 1, "-boost": 1, "-cc": 1, "-clamp": 1, "-imfchan": 1,
+                    "-mm": 2, "-texres": 1, "-type": 1}
+_MTL_KEYWORDS = ("newmtl ", "Kd ", "Ka ", "Ks ", "Ke ", "Ns ", "Ni ", "d ", "Tr ", "illum ", "map_", "bump ")
+
+
+def _map_path(s: str) -> str:
+    """File name of a map_* statement, without its leading options (names may contain spaces)."""
+    s = s.strip()
+    while s.startswith("-"):
+        opt, _, rest = s.partition(" ")
+        if opt in ("-o", "-s", "-t"):               # one to three numbers
+            n = 0
+            while n < 3 and re.match(r"[-+.\d]+\s", rest):
+                rest = rest.split(None, 1)[1]; n += 1
+        elif opt in _MAP_OPTION_ARGS:
+            for _ in range(_MAP_OPTION_ARGS[opt]):
+                rest = (rest.split(None, 1) + ["", ""])[1]
+        else:
+            break
+        s = rest.strip()
+    return s.strip('"')
+
+
 def import_mtl(path: str, ir: IRScene):
+    if os.path.isfile(path):
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            parse_mtl(fh, ir)
+
+
+def parse_mtl(lines, ir: IRScene):
+    """Read .mtl statements (from a .mtl file, or embedded in an .obj) into ir.materials."""
     cur: Optional[IRMaterial] = None
-    if not os.path.isfile(path):
-        return
-    for line in open(path, encoding="utf-8", errors="replace"):
+    for line in lines:
         line = line.strip()
         if line.startswith("newmtl "):
             nm = line[7:].strip(); cur = ir.materials.setdefault(nm, IRMaterial(nm, None))
+            cur.source["defined"] = True
         elif cur is None:
             continue
         elif line.startswith("Kd "):
@@ -173,9 +202,16 @@ def import_mtl(path: str, ir: IRScene):
         elif line.startswith("Ka "):
             cur.color_b = tuple(float(x) for x in line.split()[1:4])
         elif line.startswith("map_Kd "):
-            cur.texture = os.path.splitext(os.path.basename(line[7:].strip().replace("\\", "/")))[0]
+            f = cur.source["map_Kd"] = _map_path(line[7:])
+            cur.texture = cur.name if f.startswith("data:") else os.path.splitext(os.path.basename(f.replace("\\", "/")))[0]
+        elif line.startswith("map_d "):
+            cur.source["map_d"] = _map_path(line[6:])
+        elif line.startswith("d "):
+            cur.source["d"] = float(line.split()[-1])
+        elif line.startswith("Tr "):
+            cur.source["d"] = 1.0 - float(line.split()[-1])
         elif line.startswith("# cc "):
-            kv = _parse_kv(line[5:])
+            kv = _parse_kv(line[5:]); cur.source["cc"] = True
             if kv.get("texture"): cur.texture = kv["texture"]
             cur.mode = int(kv.get("mode", cur.mode)); cur.blend = int(kv.get("blend", cur.blend)); cur.flags = int(kv.get("flags", cur.flags))
             t = kv.get("type")
@@ -185,21 +221,58 @@ def import_mtl(path: str, ir: IRScene):
             cur.f = float(kv.get("f", cur.f))
 
 
+def _triangulate(corners, V):
+    """Corner triples of a polygon.  Convex polygons become a fan, concave ones are ear-clipped."""
+    n = len(corners)
+    fan = [(0, k, k + 1) for k in range(1, n - 1)]
+    if n > 3:
+        P = [V[c[0]] for c in corners]
+        nrm = [0.0, 0.0, 0.0]
+        for a, b in zip(P, P[1:] + P[:1]):             # Newell normal
+            for i, j, k in ((0, 1, 2), (1, 2, 0), (2, 0, 1)):
+                nrm[i] += (a[j] - b[j]) * (a[k] + b[k])
+        def area(a, b, c): return model.dot(model.cross(model.sub(P[b], P[a]), model.sub(P[c], P[a])), nrm)
+        eps = 1e-9 * model.dot(nrm, nrm)
+        if any(area((i - 1) % n, i, (i + 1) % n) < -eps for i in range(n)):
+            left = list(range(n)); tris = []
+            while len(left) > 3:
+                for q, b in enumerate(left):
+                    a, c = left[q - 1], left[(q + 1) % len(left)]
+                    if area(a, b, c) <= eps: continue
+                    if any(area(a, b, x) >= -eps and area(b, c, x) >= -eps and area(c, a, x) >= -eps
+                           for x in left if x not in (a, b, c) and P[x] not in (P[a], P[b], P[c])): continue
+                    tris.append((a, b, c)); del left[q]; break
+                else:
+                    break                                # self-intersecting: fall back to a fan for the rest
+            fan = tris + [(left[0], left[k], left[k + 1]) for k in range(1, len(left) - 1)]
+    return [(corners[a], corners[b], corners[c]) for a, b, c in fan]
+
+
 def import_obj(path: str) -> IRScene:
+    """Read an .obj.  Besides our own exports this accepts files of other programs: materials may be embedded in
+    the .obj itself, and an object whose name has a point suffix (start-spawn ...) may be a small marker mesh
+    or bare vertices; its centre becomes the point."""
     ir = IRScene()
     V: List[Tuple[float, float, float]] = []; VT: List[Tuple[float, float]] = []; VN: List[Tuple[float, float, float]] = []
     cur = None          # dict for current object
     objs: List[dict] = []
 
     def new(name):
-        d = {"name": name, "cc": {}, "faces": [], "points": [], "mat": None}
+        d = {"name": name, "cc": {}, "faces": [], "points": [], "mat": cur["mat"] if cur else None, "v0": len(V)}
         objs.append(d); return d
 
     base = os.path.dirname(path)
-    for raw in open(path, encoding="utf-8", errors="replace"):
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        text = fh.read().replace("\\\n", " ")            # a trailing backslash continues the line
+    mtl: List[str] = []                                  # embedded material statements
+    for raw in text.split("\n"):
         line = raw.strip()
         if not line:
             continue
+        if line.startswith(_MTL_KEYWORDS):
+            mtl.append(line); continue
+        if mtl and mtl[-1] and line.startswith("# cc ") and _parse_kv(line[5:]).keys() & {"friction", "absorb", "blend"}:
+            mtl.append(line); continue
         if line.startswith("mtllib "):
             import_mtl(os.path.join(base, line[7:].strip()), ir)
         elif line.startswith("o ") or line.startswith("g "):
@@ -227,15 +300,22 @@ def import_obj(path: str) -> IRScene:
                     if not s: return None
                     i = int(s); return i - 1 if i > 0 else n + i
                 corners.append((idx(parts[0], len(V)), idx(parts[1], len(VT)) if len(parts) > 1 else None, idx(parts[2], len(VN)) if len(parts) > 2 else None))
-            for k in range(1, len(corners) - 1):
-                cur["faces"].append((corners[0], corners[k], corners[k + 1], cur["mat"]))
+            for tri in _triangulate(corners, V):
+                cur["faces"].append((*tri, cur["mat"]))
         elif line.startswith("p "):
             if cur is None: cur = new("point")
             for t in line.split()[1:]:
                 i = int(t); cur["points"].append(i - 1 if i > 0 else len(V) + i)
-    for d in objs:
+    parse_mtl(mtl, ir); n_read = len(V)
+    for i, d in enumerate(objs):
         cc = d["cc"]; typ = cc.get("type")
         pn = model.parse_name(d["name"])
+        if pn.point_kind and typ is None and not d["points"]:
+            used = sorted({c[0] for f in d["faces"] for c in f[:3]}) or \
+                range(d["v0"], objs[i + 1]["v0"] if i + 1 < len(objs) else n_read)
+            if used:
+                lo = [min(V[j][k] for j in used) for k in range(3)]; hi = [max(V[j][k] for j in used) for k in range(3)]
+                d["faces"] = []; d["points"] = [len(V)]; V.append(tuple((a + b) / 2 for a, b in zip(lo, hi)))
         room = cc.get("room", ""); ir.ensure_room(room)
         common = dict(room=room, parent=cc.get("parent") or None, prefix=cc.get("prefix") or None, key=cc.get("key") or "")
         if d["points"] and not d["faces"]:
@@ -275,7 +355,7 @@ def import_obj(path: str) -> IRScene:
         o = IRObject(name=pn.base, mesh=mesh, collision=pn.collision, surface=pn.surface, portal=pn.portal,
                      portal_room=cc.get("portal_room", ""), backdrop=pn.backdrop, **common)
         o.static = int(cc.get("static", 1)); o.hidden = int(cc.get("hidden", 1)); o.show = int(cc.get("show", 1))
-        if pn.nocollision: o.collision = False
+        if pn.nocollision: o.collision = False; o.nocollision = True
         if not o.key: o.key = o.name
         ir.objects.append(o)
     return ir

@@ -51,6 +51,11 @@ char[257] package list A, char[256] list B, names separated by CRLF).
 `<texture> <type> <friction> <absorption> <extra>` per line, `'` comments.  Types seen: None, Tree, Concrete, Water.
 Same values live in the .ccf material (0x2153: None 0, Tree 2, Concrete 10, Water 15).
 
+## Town folder
+`Pickup.exe` scans `Towns/*/*.tcfg` (0x4240f2): town = folder name, mode = text after the first `-` of the file name.  It then opens
+`Towns/<town>/<town>-<mode>.tcfg|.ccf`, `Towns/<town>/Backdrop.ccf`, `Towns/<town>/Textures` and `Towns/<town>/Images-<mode>/map`, so the
+file prefix must equal the folder name and the name cannot contain `-`.  `ccformats/town.py` writes such a folder.
+
 ## .tcfg  (town config, 102 bytes) / .vcfg  (vehicle config, 193 bytes)
 See `ccformats/tcfg.py` and `ccformats/vcfg.py`.  Minimap: `pixel_x = z*scale_x + off_x`, `pixel_y = x*scale_y + off_y`; three flag bytes in the `.tcfg` negate either scale or swap the two world axes (`TownConfig.map_point`).
 Fields whose engine meaning is not proven carry neutral names.

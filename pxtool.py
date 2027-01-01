@@ -5,6 +5,7 @@ pxtool - command line front end for the Pickup Express format library.
   pxtool.py info     <file.ccf|gti|tcfg|vcfg|ccm>
   pxtool.py ccf2obj  <in.ccf> <out.obj> [--game "C:/Program Files/Addgames/Pickup Express"]
   pxtool.py obj2ccf  <in.obj> <out.ccf> [--no-bsp] [--textures <dir with png/tga> --gti-out <Textures dir>]
+  pxtool.py obj2town <in.obj> [options]          whole town folder from one .obj (see obj2town.py --help)
   pxtool.py bsp      <in.ccf> <out.ccf>          rebuild static + portal BSP trees
   pxtool.py gti2png  <in.gti> <out.png>
   pxtool.py png2gti  <in.png> <out.gti>
@@ -26,6 +27,10 @@ def texture_dirs(ccf_path, game):
 
 
 def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    if argv and argv[0] == "obj2town":
+        import obj2town
+        return obj2town.main(argv[1:])
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     for name in ("info", "gti2png", "png2gti", "ccm", "bsp", "ccf2obj", "obj2ccf"):
@@ -65,4 +70,4 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

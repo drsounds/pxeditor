@@ -132,17 +132,18 @@ def build_tree(tris: Sequence[Tri], rng: Optional[random.Random] = None, samples
     while stack:
         node, V, NR, OBJ, PI = stack.pop()
         n_tri = len(V)
+        if n_tri == 1:                                            # leaf: the triangle is its own splitter
+            v = V[0].tolist()
+            node.normal = tuple(NR[0].tolist()); node.point = tuple(v[0])
+            node.children.append(make_bsp_poly(Tri(tuple(v[0]), tuple(v[1]), tuple(v[2]), int(OBJ[0]), int(PI[0]))))
+            continue
         cand = list(range(n_tri)) if n_tri <= samples else rng.sample(range(n_tri), samples)
-        best = None; best_score = None
-        for c in cand:
-            n = NR[c]; d = float(n @ V[c, 0])
-            ds = V @ n - d
-            fr = (ds > EPS).any(1); bk = (ds < -EPS).any(1)
-            sp = (fr & bk).sum(); pc = (fr & ~bk).sum(); nc = (bk & ~fr).sum()
-            score = sp * 6 + abs(int(pc) - int(nc))
-            if best_score is None or score < best_score:
-                best, best_score = c, score
-                if score == 0: break
+        cn = NR[cand]                                             # (k,3) candidate normals, all tested at once
+        ds = (V.reshape(-1, 3) @ cn.T).reshape(n_tri, 3, -1) - (cn * V[cand, 0]).sum(1)
+        fr = ds.max(1) > EPS; bk = ds.min(1) < -EPS
+        both = np.count_nonzero(fr & bk, axis=0)                  # (front only - back only) == (front - back)
+        score = both * 6 + abs(np.count_nonzero(fr, axis=0) - np.count_nonzero(bk, axis=0))
+        best = cand[int(score.argmin())]
         n = NR[best]; point = V[best, 0]; d = float(n @ point)
         node.normal = (float(n[0]), float(n[1]), float(n[2])); node.point = (float(point[0]), float(point[1]), float(point[2]))
         ds = V @ n - d
@@ -249,19 +250,28 @@ def rebuild_all(scene: ccf.Scene, samples: int = 12, progress=None) -> dict:
 
 def validate_tree(root: ccf.BspNode) -> dict:
     """Sanity statistics: every polygon in a subtree must lie on the correct side of each ancestor plane."""
-    bad = 0; total = 0; depth = root.depth()
-    def walk(n, planes):
-        nonlocal bad, total
-        for p in n.polys:
-            total += 1
-            v0 = p.vecs[2]; v1 = _add(v0, p.vecs[3]); v2 = _add(v1, p.vecs[4])
-            for (pn, pp, sign) in planes:
-                if any(sign * (_dot(pn, v) - _dot(pn, pp)) < -1e-2 for v in (v0, v1, v2)):
-                    bad += 1; break
-        if n.neg: walk(n.neg, planes + [(n.normal, n.point, -1)])
-        if n.pos: walk(n.pos, planes + [(n.normal, n.point, 1)])
-    walk(root, [])
-    return {"polys": total, "misplaced": bad, "depth": depth, "nodes": root.count()}
+    import numpy as np
+    vecs = []; spans = []; depth = 0                              # polygons in depth-first order: a subtree is a slice
+    stack = [("visit", root, 1)]
+    while stack:
+        what, n, level = stack.pop()
+        if what == "close":
+            spans[n][4] = len(vecs)
+            continue
+        if what == "child":                                       # n = (child, parent, side of the parent plane)
+            n, parent, sign = n
+            stack.append(("close", len(spans), 0))
+            spans.append([parent.normal, parent.point, sign, len(vecs), 0])
+        depth = max(depth, level)
+        vecs.extend(p.vecs[2:5] for p in n.polys)
+        if n.pos: stack.append(("child", (n.pos, n, 1), level + 1))
+        if n.neg: stack.append(("child", (n.neg, n, -1), level + 1))
+    V = np.array(vecs, dtype=np.float64).reshape(-1, 3, 3).cumsum(1)      # v0, v0 + e1, v0 + e1 + e2
+    bad = np.zeros(len(V), bool)
+    for normal, point, sign, a, b in spans:
+        nn = np.array(normal, dtype=np.float64)
+        bad[a:b] |= (sign * (V[a:b] @ nn - nn @ np.array(point, dtype=np.float64)) < -1e-2).any(1)
+    return {"polys": len(V), "misplaced": int(bad.sum()), "depth": depth, "nodes": len(spans) + 1}
 
 
 if __name__ == "__main__":
