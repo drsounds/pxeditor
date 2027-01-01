@@ -26,13 +26,23 @@ water -- toggles what water does, for every vehicle.  Off (the default, as in
   the level's water material, which is 0 in some towns), so vehicles can
   drive and steer on it.
 
+Respawning (only while driving: ignored in menus and while paused):
+  F12              switch automatic respawning of all vehicles off / on.  It
+                   starts ON, as in the original game.  OFF: no vehicle is
+                   respawned for being in water, tipped over (3 s) or falling
+                   or flying without touching anything (5 s), and water no
+                   longer paralyses.
+  Backspace        respawn your own vehicle now
+  Tab              respawn every other vehicle now
+  The two manual keys work whether automatic respawning is on or off.
+
 Keys for every other vehicle (always active, no cheat word):
   PageDown         hold to make all other vehicles rise, like PageUp does
   Insert / Delete  scale their engine force and top speed up / down
-  Backspace        hold to drive them backwards: their engine pushes against
+  Home             hold to drive them backwards: their engine pushes against
                    their driving direction with 10x force (REV_GAIN), so they
                    speed up in reverse for as long as the key is held
-  Tab              press to turn them upside down (press again to turn them
+  End              press to turn them upside down (press again to turn them
                    back): each one is rotated half a turn about a horizontal
                    axis, in place
 
@@ -48,6 +58,7 @@ CAVE = 0x43BD00          # unused zero padding at the end of .text (0x300 bytes)
 CAVE_END = 0x43C000
 CAVE2 = 0x43F100         # unused zero padding at the end of .rdata, made
 CAVE2_END = 0x440000     # executable by grow_sections(); holds the cheat words
+#                          and the respawn code
 
 # Unused zero padding at the end of .data
 NOCLIP_ON = 0x442A80     # byte: noclip mode
@@ -62,6 +73,12 @@ NPC_REV_KEY = 0x442A8B   # byte: reverse key for the other vehicles currently he
 NPC_FLIP = 0x442A8C      # byte: countdown 2 -> 1 -> 0 after the flip key; the
 #                          other vehicles flip while it is 1 (see "lift")
 #                          0x442A8D: flip key currently held (no auto-repeat)
+RESPAWN_ON = 0x442A8E    # byte: vehicles respawn automatically
+# Key triggers: byte set on press and cleared by the per-frame player loop,
+# followed by the "key currently held" byte.
+RESPAWN_ME = 0x442E40    # respawn the local player's vehicle
+RESPAWN_NPC = 0x442E42   # respawn every other vehicle
+RESPAWN_KEY = 0x442E44   # toggle RESPAWN_ON
 REV_GAIN = 0x442B1C      # float: drive force while reversed, in engine forces
 BOOST = 0x442B00         # float: engine force / top speed multiplier
 BOOST_UP = 0x442B04      # float: step applied by the plus key
@@ -78,7 +95,9 @@ FLOATS = {
 # Initial values of the flag bytes at NOCLIP_ON.. (fly and boost start on).
 FLAGS = {NOCLIP_ON: 0, FLY_ON: 1, FLY_KEY: 0, BOOST_ON: 1,
          NPC_FLY_KEY: 0, ALWAYS: 1, WATER_SOLID: 0, NPC_REV_KEY: 0,
-         NPC_FLIP: 0, NPC_FLIP + 1: 0}
+         NPC_FLIP: 0, NPC_FLIP + 1: 0, RESPAWN_ON: 1,
+         RESPAWN_ME: 0, RESPAWN_ME + 1: 0, RESPAWN_NPC: 0, RESPAWN_NPC + 1: 0,
+         RESPAWN_KEY: 0, RESPAWN_KEY + 1: 0}
 WATER_DELAY = 1.5        # seconds between touching water and the respawn
 KEYTAB = 0x442B80        # key table read by the key event hook, see key_table()
 STRINGS = {
@@ -96,6 +115,8 @@ STRINGS = {
     "water": (0x442E00, b"water"),
     "water_on": (0x442E10, b"Water is solid"),
     "water_off": (0x442E20, b"Water respawns you"),
+    "respawn_on": (0x442E50, b"Respawning ON"),
+    "respawn_off": (0x442E60, b"Respawning OFF"),
 }
 
 FLY_GAIN_VALUE = -0.75   # negative: push against gravity
@@ -109,8 +130,11 @@ VK_OEM_PLUS, VK_OEM_MINUS = 0xBB, 0xBD      # main-row + / - on any layout
 DIK_NEXT, VK_NEXT = 0xD1, 0x22              # PageDown: other vehicles fly
 DIK_INSERT, VK_INSERT = 0xD2, 0x2D          # Insert: other vehicles faster
 DIK_DELETE, VK_DELETE = 0xD3, 0x2E          # Delete: other vehicles slower
-DIK_BACK, VK_BACK = 0x0E, 0x08              # Backspace: other vehicles reverse
-DIK_TAB, VK_TAB = 0x0F, 0x09                # Tab: other vehicles upside down
+DIK_HOME, VK_HOME = 0xC7, 0x24              # Home: other vehicles reverse
+DIK_END, VK_END = 0xCF, 0x23                # End: other vehicles upside down
+DIK_BACK, VK_BACK = 0x0E, 0x08              # Backspace: respawn own vehicle
+DIK_TAB, VK_TAB = 0x0F, 0x09                # Tab: respawn the other vehicles
+DIK_F12, VK_F12 = 0x58, 0x7B                # F12: automatic respawning on/off
 
 CHEAT_TAIL = 0x4143D2    # shared "show cheat message" tail (edi=msg, edx=dest)
 CHEAT_NONE = 0x4144ED    # "no cheat matched" exit
@@ -120,6 +144,14 @@ GAME_MSG_TIME = 0x1108   # game: message timer, set to 300000 / 0 by the cheats
 GAME_MSG_SOUND = 0x165C  # game: object passed to MSG_SOUND_FN by the cheats
 MSG_SOUND_FN = 0x409410
 SPRINTF = 0x43C39C       # import: MSVCRT sprintf
+GAME_STATE = 0x294       # game: 3 while a level is being played
+GAME_MODE = 0x2A0        # game: 2 = the mode whose spawn points come from
+PLAYER_SPAWNS = 0x70     # player: ... this object
+GAME_PAUSED = 0x160C     # game: byte, paused or pause menu open
+LOCAL_PLAYER = 0x12D0    # game->localPlayer
+PLAYER_VEHICLE = 0x44    # player->vehicle
+PLAYER_PENDING = 0x2C    # player: byte, respawn countdown running (paralysed)
+RESPAWN_FN = 0x42B720    # Player::Respawn(float delay); thiscall, ret 4
 LOCAL_VEHICLE = 0x12D4   # game->localVehicle ; vehicle->game is at +0x10
 VEH_TYPE = 0xF0          # vehicle->type ; type+0x60 = gravity
 VEH_GRAV_SCALE = 0xE0    # vehicle: gravity force = type.gravity * this
@@ -214,8 +246,9 @@ def key_table():
     key     scancode for DirectInput events, 0x100 + virtual key for window
             message events
     target  step == 0: byte that is set while the key is held
-            step == 1: byte that is set to 2 on press; the byte after it
-                       tracks the key so that auto-repeat does not retrigger
+            step == 1: byte that is set to 2 on press while playing; the
+                       byte after it tracks the key so that auto-repeat does
+                       not retrigger
             otherwise: float that is multiplied by the float at `step` on press
     gate    byte that must be non-zero for the key to do anything
     The table ends with a zero key.
@@ -223,12 +256,18 @@ def key_table():
     def hold(dik, vk, flag):
         return [(k, flag, 0, ALWAYS, 0) for k in (dik, 0x100 + vk)]
 
+    def trigger(dik, vk, flag):
+        return [(k, flag, 1, ALWAYS, 0) for k in (dik, 0x100 + vk)]
+
     def scale(keys, target, step, gate, fmt):
         return [(k, target, step, gate, STRINGS[fmt][0]) for k in keys]
 
     rows = hold(DIK_PRIOR, VK_PRIOR, FLY_KEY) + hold(DIK_NEXT, VK_NEXT, NPC_FLY_KEY)
-    rows += hold(DIK_BACK, VK_BACK, NPC_REV_KEY)
-    rows += [(k, NPC_FLIP, 1, ALWAYS, 0) for k in (DIK_TAB, 0x100 + VK_TAB)]
+    rows += hold(DIK_HOME, VK_HOME, NPC_REV_KEY)
+    rows += trigger(DIK_END, VK_END, NPC_FLIP)
+    rows += trigger(DIK_BACK, VK_BACK, RESPAWN_ME)
+    rows += trigger(DIK_TAB, VK_TAB, RESPAWN_NPC)
+    rows += trigger(DIK_F12, VK_F12, RESPAWN_KEY)
     rows += scale((DIK_ADD, DIK_PLUS_MAIN, 0x100 + VK_ADD, 0x100 + VK_OEM_PLUS),
                   BOOST, BOOST_UP, BOOST_ON, "boost_fmt")
     rows += scale((DIK_SUBTRACT, DIK_MINUS_MAIN, 0x100 + VK_SUBTRACT,
@@ -255,6 +294,85 @@ def assemble_cave(labels, short=frozenset()):
     c.cheat_word("boost", BOOST_ON, "boost_on", "boost_off", "cheat_water")
     c.label("cheat_water")
     c.cheat_word("water", WATER_SOLID, "water_on", "water_off", CHEAT_NONE)
+
+    # --- keys with step 1 (esi = game, ecx = flag, al = event type) ---------
+    c.label("keys_trigger")
+    c.raw(0xA8, 0x01)                               # test al, 1 (odd = down)
+    c.jcc(0x84, "keys_trigger_up")
+    c.raw(0x80, 0x79, 0x01, 0x00)                   # cmp byte [ecx+1], 0
+    c.jcc(0x85, 0x41E0A6)                           # still held: auto-repeat
+    c.raw(0xC6, 0x41, 0x01, 0x01)                   # mov byte [ecx+1], 1
+    c.raw(0x83, 0xBE); c.d32(GAME_STATE); c.raw(3)  # cmp dword [esi+0x294], 3
+    c.jcc(0x85, 0x41E0A6)                           # in a menu
+    c.raw(0x80, 0xBE); c.d32(GAME_PAUSED); c.raw(0) # cmp byte [esi+0x160c], 0
+    c.jcc(0x85, 0x41E0A6)                           # paused
+    c.raw(0xC6, 0x01, 0x02)                         # mov byte [ecx], 2
+    c.jmp(0x41E0A6)
+    c.label("keys_trigger_up")
+    c.raw(0xC6, 0x41, 0x01, 0x00)                   # mov byte [ecx+1], 0
+    c.jmp(0x41E0A6)
+
+    # --- respawn: replaces the automatic calls of Player::Respawn -----------
+    c.label("respawn_auto")
+    c.cmp_byte_zero(RESPAWN_ON)
+    c.jcc(0x85, RESPAWN_FN)                         # on: as the original
+    c.raw(0xC2, 0x04, 0x00)                         # ret 4
+
+    # --- respawn: per-frame loop over all players ----------------------------
+    # (esi = game, edi = player, ebx = 0; 0x419831 = next player)
+    c.label("respawn_player")
+    c.raw(0xA0); c.d32(RESPAWN_ME)                  # mov al, [RESPAWN_ME]
+    c.raw(0x3B, 0xBE); c.d32(LOCAL_PLAYER)          # cmp edi, [esi+0x12d0]
+    c.jcc(0x84, "respawn_test")
+    c.raw(0xA0); c.d32(RESPAWN_NPC)                 # mov al, [RESPAWN_NPC]
+    c.label("respawn_test")
+    c.raw(0x84, 0xC0)                               # test al, al
+    c.jcc(0x84, "respawn_count")
+    c.raw(0x39, 0x5F, PLAYER_VEHICLE)               # cmp [edi+0x44], ebx
+    c.jcc(0x84, "respawn_count")                    # has no vehicle yet
+    c.raw(0x83, 0xBE); c.d32(GAME_MODE); c.raw(2)   # cmp dword [esi+0x2a0], 2
+    c.jcc(0x85, "respawn_now")
+    c.raw(0x39, 0x5F, PLAYER_SPAWNS)                # cmp [edi+0x70], ebx
+    c.jcc(0x84, "respawn_count")
+    c.label("respawn_now")
+    c.raw(0x88, 0x5F, PLAYER_PENDING)               # mov [edi+0x2c], bl: a running
+    c.raw(0x53)                                     # push ebx    countdown would
+    c.raw(0x8B, 0xCF)                               # mov ecx, edi  block the call
+    c.call(RESPAWN_FN)
+    c.jmp(0x419831)
+    c.label("respawn_count")
+    c.raw(0x38, 0x5F, PLAYER_PENDING)               # cmp [edi+0x2c], bl (orig)
+    c.jcc(0x84, 0x419831)                           # je               (orig)
+    c.cmp_byte_zero(RESPAWN_ON)
+    c.jcc(0x85, 0x419849)                           # on: count down (original)
+    c.raw(0x88, 0x5F, PLAYER_PENDING)               # switched off: cancel it
+    c.jmp(0x419831)
+
+    # --- respawn: after that loop (esi = game, ebx = 0) ----------------------
+    c.label("respawn_end")
+    c.raw(0x88, 0x1D); c.d32(RESPAWN_ME)            # mov [RESPAWN_ME], bl
+    c.raw(0x88, 0x1D); c.d32(RESPAWN_NPC)           # mov [RESPAWN_NPC], bl
+    c.cmp_byte_zero(RESPAWN_KEY)
+    c.jcc(0x84, "respawn_out")
+    c.raw(0x88, 0x1D); c.d32(RESPAWN_KEY)           # mov [RESPAWN_KEY], bl
+    c.raw(0xB8); c.d32(STRINGS["respawn_on"][0])    # mov eax, on message
+    c.raw(0x80, 0x35); c.d32(RESPAWN_ON); c.raw(1)  # xor byte [RESPAWN_ON], 1
+    c.jcc(0x85, "respawn_msg")
+    c.raw(0xB8); c.d32(STRINGS["respawn_off"][0])   # mov eax, off message
+    c.label("respawn_msg")
+    c.raw(0x50)                                     # push eax
+    c.raw(0x8D, 0x86); c.d32(CHEAT_BUF_END)         # lea eax, [esi+0x2c9]
+    c.raw(0x50)                                     # push eax
+    c.raw(0xFF, 0x15); c.d32(SPRINTF)               # call [sprintf]
+    c.raw(0x83, 0xC4, 0x08)                         # add esp, 8
+    c.raw(0xC7, 0x86); c.d32(GAME_MSG_TIME); c.d32(0x493E0)
+    c.raw(0x89, 0x9E); c.d32(GAME_MSG_TIME + 4)     # mov [esi+0x110c], ebx
+    c.raw(0x53, 0x53)                               # push ebx ; push ebx
+    c.raw(0x8B, 0x8E); c.d32(GAME_MSG_SOUND)        # mov ecx, [esi+0x165c]
+    c.call(MSG_SOUND_FN)
+    c.label("respawn_out")
+    c.raw(0x8B, 0x86); c.d32(GAME_MODE)             # mov eax, [esi+0x2a0] (orig)
+    c.jmp(0x419869)
 
     # --- water: the two places that flag a touched polygon as water ---------
     # (flags = material type compared with 15; body collision, then wheels)
@@ -321,17 +439,6 @@ def assemble_cave(labels, short=frozenset()):
     a.jcc(0x87, "keys_scale")                       # ja: step is a pointer
     a.raw(0xA8, 0x01)                               # test al, 1 (odd = down)
     a.raw(0x0F, 0x95, 0x01)                         # setnz byte [ecx]
-    a.jmp("keys_out")
-
-    a.label("keys_trigger")
-    a.raw(0xA8, 0x01)                               # test al, 1
-    a.jcc(0x84, "keys_trigger_up")
-    a.raw(0x80, 0x79, 0x01, 0x00)                   # cmp byte [ecx+1], 0
-    a.jcc(0x85, "keys_out")                         # still held: auto-repeat
-    a.raw(0x66, 0xC7, 0x01, 0x02, 0x01)             # mov word [ecx], 0x0102
-    a.jmp("keys_out")
-    a.label("keys_trigger_up")
-    a.raw(0xC6, 0x41, 0x01, 0x00)                   # mov byte [ecx+1], 0
     a.jmp("keys_out")
 
     a.label("keys_scale")
@@ -482,6 +589,11 @@ def build():
     jne = Asm(0x4143BA)
     jne.jcc(0x85, labels["cheat"])
 
+    def respawn_call(site):
+        h = Asm(site)
+        h.call(labels["respawn_auto"])
+        return bytes(h.buf)
+
     # (address, expected original bytes, replacement)
     patches = [
         (0x4143BA, bytes.fromhex("0f852d010000"), bytes(jne.buf)),
@@ -497,6 +609,13 @@ def build():
         (0x437AFD, bytes.fromhex("680000803f"), b"h" + struct.pack("<f", WATER_DELAY)),
         (0x439079, bytes.fromhex("680000803f"), b"h" + struct.pack("<f", WATER_DELAY)),
         (0x4343B9, bytes.fromhex("d98504010000"), hook(0x4343B9, "reverse", 6)),
+        # automatic respawns: 5 s without any contact, 3 s tipped over, water (x2)
+        (0x4340E3, bytes.fromhex("e83876ffff"), respawn_call(0x4340E3)),
+        (0x4376B8, bytes.fromhex("e86340ffff"), respawn_call(0x4376B8)),
+        (0x437B02, bytes.fromhex("e8193cffff"), respawn_call(0x437B02)),
+        (0x43907E, bytes.fromhex("e89d26ffff"), respawn_call(0x43907E)),
+        (0x419844, bytes.fromhex("385f2c74e8"), hook(0x419844, "respawn_player", 5)),
+        (0x419863, bytes.fromhex("8b86a0020000"), hook(0x419863, "respawn_end", 6)),
         (CAVE, bytes(len(cave)), cave),
         (CAVE2, bytes(len(cave2)), cave2),
         (KEYTAB, bytes(len(key_table())), key_table()),
